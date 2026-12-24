@@ -1,0 +1,20 @@
+[package]
+name = "quilt-state"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.70"
+license = "MIT"
+description = "Atomic file I/O, JSONL persistence, and schema-versioned state management."
+keywords = ["atomic", "persistence", "jsonl", "state"]
+categories = ["filesystem", "data-structures"]
+repository = "https://github.com/SuperInstance/quilt-state-rust"
+documentation = "https://docs.rs/quilt-state"
+readme = "README.md"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[[example]]
+name = "validate"
+path = "examples/validate.rs"
