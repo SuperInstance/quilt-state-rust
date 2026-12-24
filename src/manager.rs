@@ -11,9 +11,7 @@ use std::path::{Path, PathBuf};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 
-use crate::io::{
-    append_jsonl, atomic_write_json, atomic_write_jsonl, load_json, load_jsonl,
-};
+use crate::io::{append_jsonl, atomic_write_json, atomic_write_jsonl, load_json, load_jsonl};
 
 /// Manages persistent state for a deployment.
 ///
@@ -196,8 +194,12 @@ mod tests {
         use std::sync::atomic::{AtomicU64, Ordering};
         static COUNTER: AtomicU64 = AtomicU64::new(0);
         let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir()
-            .join(format!("quilt-state-mgr-test-{}-{}-{}", tag, std::process::id(), n));
+        let dir = std::env::temp_dir().join(format!(
+            "quilt-state-mgr-test-{}-{}-{}",
+            tag,
+            std::process::id(),
+            n
+        ));
         std::fs::create_dir_all(&dir).unwrap();
         dir
     }
@@ -237,7 +239,8 @@ mod tests {
         let dir = test_dir("exists-append");
         let sm = StateManager::new(&dir).unwrap();
         assert!(!sm.exists().unwrap());
-        sm.append_jsonl("witness.jsonl", &json!({"event": "boot"})).unwrap();
+        sm.append_jsonl("witness.jsonl", &json!({"event": "boot"}))
+            .unwrap();
         assert!(sm.exists().unwrap());
     }
 
@@ -260,7 +263,10 @@ mod tests {
         sm.save_jsonl("bus.jsonl", &records).unwrap();
         sm.append_jsonl("bus.jsonl", &json!({"e": 3})).unwrap();
         let back: Vec<serde_json::Value> = sm.load_jsonl("bus.jsonl").unwrap();
-        assert_eq!(back, vec![json!({"e": 1}), json!({"e": 2}), json!({"e": 3})]);
+        assert_eq!(
+            back,
+            vec![json!({"e": 1}), json!({"e": 2}), json!({"e": 3})]
+        );
     }
 
     #[test]
@@ -277,11 +283,13 @@ mod tests {
     fn list_files_excludes_tmp_and_sorts() {
         let dir = test_dir("list");
         let sm = StateManager::new(&dir).unwrap();
-        // Plant a stale in-flight tmp file — it must not be listed.
-        std::fs::write(dir.join("wilson.json.tmp"), "partial").unwrap();
         sm.save_json("wilson.json", &json!({"schema": 1})).unwrap();
         sm.save_jsonl("witness.jsonl", &[json!({"e": 1})]).unwrap();
         sm.save_json("linucb.json", &json!({"schema": 1})).unwrap();
+        // Plant a stale in-flight tmp file — it must not be listed.
+        // (Written after the saves so the atomic-write rename doesn't
+        // consume it.)
+        std::fs::write(dir.join("cowboy.jsonl.tmp"), "partial").unwrap();
         let files = sm.list_files().unwrap();
         assert_eq!(
             files,
@@ -292,7 +300,7 @@ mod tests {
             ]
         );
         // The stale tmp is still on disk but excluded from listing.
-        assert!(dir.join("wilson.json.tmp").exists());
+        assert!(dir.join("cowboy.jsonl.tmp").exists());
     }
 
     #[test]
@@ -327,7 +335,10 @@ mod tests {
         }
         let dir = test_dir("typed");
         let sm = StateManager::new(&dir).unwrap();
-        let profile = Profile { schema: 1, score: 0.9 };
+        let profile = Profile {
+            schema: 1,
+            score: 0.9,
+        };
         sm.save_json("wilson.json", &profile).unwrap();
         let back: Profile = sm.load_json("wilson.json").unwrap().unwrap();
         assert_eq!(back, profile);

@@ -34,6 +34,12 @@ impl fmt::Display for SchemaError {
 
 impl std::error::Error for SchemaError {}
 
+impl From<SchemaError> for std::io::Error {
+    fn from(err: SchemaError) -> Self {
+        std::io::Error::new(std::io::ErrorKind::InvalidData, err)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

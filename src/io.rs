@@ -96,7 +96,10 @@ where
     let mut line = serde_json::to_string(record).map_err(to_invalid_data)?;
     line.push('\n');
     use std::io::Write;
-    let mut f = std::fs::OpenOptions::new().create(true).append(true).open(p)?;
+    let mut f = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(p)?;
     f.write_all(line.as_bytes())?;
     Ok(())
 }
@@ -143,7 +146,9 @@ where
         return Ok(None);
     }
     let text = std::fs::read_to_string(p)?;
-    serde_json::from_str(&text).map(Some).map_err(to_invalid_data)
+    serde_json::from_str(&text)
+        .map(Some)
+        .map_err(to_invalid_data)
 }
 
 /// Return true if `path` exists.
@@ -211,8 +216,12 @@ mod tests {
         use std::sync::atomic::{AtomicU64, Ordering};
         static COUNTER: AtomicU64 = AtomicU64::new(0);
         let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir()
-            .join(format!("quilt-state-test-{}-{}-{}", tag, std::process::id(), n));
+        let dir = std::env::temp_dir().join(format!(
+            "quilt-state-test-{}-{}-{}",
+            tag,
+            std::process::id(),
+            n
+        ));
         std::fs::create_dir_all(&dir).unwrap();
         dir
     }
@@ -270,7 +279,7 @@ mod tests {
         let dir = test_dir("no-tmp");
         let path = dir.join("obj.json");
         atomic_write_json(&path, &json!({"x": 1})).unwrap();
-        atomic_write_jsonl(&path.with_extension("jsonl"), &[json!({"x": 1})]).unwrap();
+        atomic_write_jsonl(path.with_extension("jsonl"), &[json!({"x": 1})]).unwrap();
         let leftovers: Vec<_> = std::fs::read_dir(&dir)
             .unwrap()
             .map(|e| e.unwrap().file_name().into_string().unwrap())

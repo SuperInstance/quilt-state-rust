@@ -52,7 +52,7 @@ mod manager;
 
 pub use error::SchemaError;
 pub use io::{
-    SCHEMA_VERSION, append_jsonl, atomic_write_json, atomic_write_jsonl, check_schema,
-    file_exists, load_json, load_jsonl,
+    append_jsonl, atomic_write_json, atomic_write_jsonl, check_schema, file_exists, load_json,
+    load_jsonl, SCHEMA_VERSION,
 };
 pub use manager::StateManager;
