@@ -11,10 +11,15 @@ reaches disk and none about *what* you store.
 
 ## Guarantees
 
-- **Atomic visibility.** Every state write goes to a sibling `.tmp` file and
-  is then renamed over the destination. A concurrent reader sees either the
-  complete old contents or the complete new contents — never a torn payload,
-  and never a leftover `.tmp` after a successful write.
+- **Atomic visibility.** Every whole-file write goes to its own sibling
+  `.tmp` file, is flushed to disk, and is then renamed over the destination.
+  A concurrent reader sees either the old contents or one writer's complete
+  new contents. With several writers the last rename wins; there is no
+  locking, so a read-modify-write can still lose an update. A process that
+  dies mid-write can leave a `.tmp` file behind.
+- **Appends are plain appends.** `append_jsonl` is not crash-atomic.
+- **JSON limits.** NaN and infinity are written as `null` and do not load
+  back into an `f64`.
 - **Absence is not an error.** Loading a missing file returns `None` (JSON)
   or an empty vec (JSONL). Corruption, by contrast, surfaces loudly as
   `io::ErrorKind::InvalidData`.
@@ -94,6 +99,13 @@ This crate is a Rust port of the Python `quilt_state.state` module (atomic
 file IO + schema versioning + `StateManager`) from the Quilt project,
 generalized over any serde payload. The Python original is ~120 lines; this
 port keeps the same surface and adds compile-time serialization safety.
+
+## Version history
+
+| Version | Released | What changed |
+|---|---|---|
+| 0.1.1 | see crates.io | Concurrent writers no longer share a temporary file; writes are flushed to disk; an unreadable file is an error, not "missing". |
+| 0.1.0 | see crates.io | First release. |
 
 ## License
 
