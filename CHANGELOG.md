@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.1]
+
+### Fixed
+
+- Two writers of one path shared `<name>.tmp`, so writes failed and readers
+  could see a torn file. Each write now has its own temporary file.
+- Writes are synced to disk before the rename, and the directory after it.
+- `load_json` / `load_jsonl` returned "missing" for a path that could not be
+  examined. Only a missing file does that now.
+- Finite floats load back bit for bit (`serde_json/float_roundtrip`).
+
 ## [0.1.0] - 2026-12-24
 
 ### Added

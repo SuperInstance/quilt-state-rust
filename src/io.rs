@@ -1,15 +1,21 @@
 //! Generic atomic file I/O for JSON and JSONL payloads.
 //!
-//! Every write goes through a sibling `.tmp` file followed by an atomic
-//! [`std::fs::rename`], so a reader never observes a torn payload: it sees
-//! either the previous complete contents or the new complete contents.
+//! Every whole-file write goes to its own sibling `.tmp` file, is flushed to
+//! disk, and is then renamed over the target with [`std::fs::rename`], so a
+//! reader sees either the previous complete contents or some writer's new
+//! complete contents. With several writers the last rename wins.
+//!
+//! JSON has no NaN or infinity: `serde_json` writes them as `null`, which does
+//! not load back into an `f64` field.
 //!
 //! Loading is deliberately forgiving about *absence* (missing files yield
 //! `Ok(None)` / `Ok(vec![])`) and strict about *corruption* (invalid JSON
 //! surfaces as [`std::io::Error`] with [`std::io::ErrorKind::InvalidData`]).
 
-use std::io::{self, ErrorKind};
+use std::fs::OpenOptions;
+use std::io::{self, ErrorKind, Write};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::de::DeserializeOwned;
 use serde::Serialize;
@@ -21,9 +27,9 @@ pub const SCHEMA_VERSION: i64 = 1;
 
 /// Serialize `records` as JSONL and write them atomically to `path`.
 ///
-/// The parent directory is created if it does not exist. The write is
-/// performed to `path` with a `.tmp` suffix appended, then renamed over
-/// `path`, so readers never see a partial file.
+/// The parent directory is created if it does not exist. The write goes to a
+/// temporary file of its own, which is then renamed over `path`, so readers
+/// never see a partial file.
 ///
 /// # Errors
 ///
@@ -34,20 +40,13 @@ where
     P: AsRef<Path>,
     T: Serialize,
 {
-    let p = path.as_ref();
-    if let Some(parent) = p.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let tmp = tmp_path(p);
     let mut out = String::new();
     for r in records {
         let line = serde_json::to_string(r).map_err(to_invalid_data)?;
         out.push_str(&line);
         out.push('\n');
     }
-    std::fs::write(&tmp, out)?;
-    std::fs::rename(&tmp, p)?;
-    Ok(())
+    replace_file(path.as_ref(), out.as_bytes())
 }
 
 /// Load JSONL records from `path`, skipping blank lines.
@@ -63,11 +62,9 @@ where
     P: AsRef<Path>,
     T: DeserializeOwned,
 {
-    let p = path.as_ref();
-    if !p.exists() {
+    let Some(text) = read_if_present(path.as_ref())? else {
         return Ok(Vec::new());
-    }
-    let text = std::fs::read_to_string(p)?;
+    };
     text.lines()
         .filter(|line| !line.trim().is_empty())
         .map(|line| serde_json::from_str(line).map_err(to_invalid_data))
@@ -95,11 +92,7 @@ where
     }
     let mut line = serde_json::to_string(record).map_err(to_invalid_data)?;
     line.push('\n');
-    use std::io::Write;
-    let mut f = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(p)?;
+    let mut f = OpenOptions::new().create(true).append(true).open(p)?;
     f.write_all(line.as_bytes())?;
     Ok(())
 }
@@ -117,15 +110,8 @@ where
     P: AsRef<Path>,
     T: Serialize,
 {
-    let p = path.as_ref();
-    if let Some(parent) = p.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let tmp = tmp_path(p);
     let text = serde_json::to_string_pretty(payload).map_err(to_invalid_data)?;
-    std::fs::write(&tmp, text)?;
-    std::fs::rename(&tmp, p)?;
-    Ok(())
+    replace_file(path.as_ref(), text.as_bytes())
 }
 
 /// Load a single JSON object from `path`.
@@ -141,11 +127,9 @@ where
     P: AsRef<Path>,
     T: DeserializeOwned,
 {
-    let p = path.as_ref();
-    if !p.exists() {
+    let Some(text) = read_if_present(path.as_ref())? else {
         return Ok(None);
-    }
-    let text = std::fs::read_to_string(p)?;
+    };
     serde_json::from_str(&text)
         .map(Some)
         .map_err(to_invalid_data)
@@ -191,14 +175,57 @@ pub fn check_schema(
     }
 }
 
-/// Compute the temporary path used during atomic writes.
+/// A temporary path next to `p` that no other write uses: process id plus a
+/// counter. The name is kept short so that a long target name still works.
 fn tmp_path(p: &Path) -> std::path::PathBuf {
-    let mut name = p.file_name().map_or_else(
-        || std::ffi::OsString::from("state"),
-        std::ffi::OsString::from,
-    );
-    name.push(".tmp");
-    p.with_file_name(name)
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let stem: String = p
+        .file_name()
+        .map_or("state".into(), |s| s.to_string_lossy())
+        .chars()
+        .take(40)
+        .collect();
+    p.with_file_name(format!("{stem}.{}.{n}.tmp", std::process::id()))
+}
+
+/// Write `bytes` to a fresh temporary file, flush it to disk, then rename it
+/// over `p`. The temporary file is removed if any step fails.
+fn replace_file(p: &Path, bytes: &[u8]) -> io::Result<()> {
+    let parent = match p.parent() {
+        Some(d) if !d.as_os_str().is_empty() => d,
+        _ => Path::new("."),
+    };
+    std::fs::create_dir_all(parent)?;
+    let (tmp, mut file) = loop {
+        let tmp = tmp_path(p);
+        // `create_new` refuses a file left behind by an earlier process.
+        match OpenOptions::new().write(true).create_new(true).open(&tmp) {
+            Ok(file) => break (tmp, file),
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e),
+        }
+    };
+    let written = file.write_all(bytes).and_then(|()| file.sync_all());
+    drop(file);
+    let renamed = written.and_then(|()| std::fs::rename(&tmp, p));
+    if renamed.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    renamed?;
+    // Make the rename itself durable.
+    #[cfg(unix)]
+    std::fs::File::open(parent)?.sync_all()?;
+    Ok(())
+}
+
+/// Read `p` as text; `Ok(None)` only if there is no such file.
+fn read_if_present(p: &Path) -> io::Result<Option<String>> {
+    match std::fs::read_to_string(p) {
+        Ok(text) => Ok(Some(text)),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
 }
 
 /// Map a `serde_json` error into [`io::Error`] with [`ErrorKind::InvalidData`].
@@ -213,7 +240,6 @@ mod tests {
 
     /// Fresh, unique temp dir per test: `target/test-tmp/<test>-<pid>-<counter>`.
     fn test_dir(tag: &str) -> std::path::PathBuf {
-        use std::sync::atomic::{AtomicU64, Ordering};
         static COUNTER: AtomicU64 = AtomicU64::new(0);
         let n = COUNTER.fetch_add(1, Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!(
@@ -330,8 +356,55 @@ mod tests {
     }
 
     #[test]
-    fn tmp_path_appends_suffix() {
-        let p = std::path::Path::new("/some/dir/file.json");
-        assert_eq!(tmp_path(p), std::path::Path::new("/some/dir/file.json.tmp"));
+    fn many_writers_and_a_reader_never_see_a_torn_file() {
+        use std::sync::atomic::AtomicBool;
+        let dir = test_dir("threads");
+        let path = dir.join("shared.json");
+        let body = |w: usize| json!({"w": w, "pad": "x".repeat(2000 + w * 500)});
+        atomic_write_json(&path, &body(0)).unwrap();
+        let stop = AtomicBool::new(false);
+        std::thread::scope(|s| {
+            let reader = s.spawn(|| {
+                while !stop.load(Ordering::Relaxed) {
+                    let v: serde_json::Value = load_json(&path).unwrap().unwrap();
+                    let w = v["w"].as_u64().unwrap() as usize;
+                    assert_eq!(v, body(w));
+                }
+            });
+            let writers: Vec<_> = (0..4)
+                .map(|w| {
+                    let (path, body) = (&path, &body);
+                    s.spawn(move || {
+                        for _ in 0..50 {
+                            atomic_write_json(path, &body(w)).unwrap();
+                            atomic_write_jsonl(path.with_extension("jsonl"), &[body(w)]).unwrap();
+                        }
+                    })
+                })
+                .collect();
+            let results: Vec<_> = writers.into_iter().map(|h| h.join()).collect();
+            stop.store(true, Ordering::Relaxed);
+            assert!(results.iter().all(Result::is_ok));
+            reader.join().unwrap();
+        });
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn unreadable_path_is_an_error_not_missing() {
+        // A regular file used as a directory: the answer is not "no such state".
+        let dir = test_dir("notdir");
+        std::fs::write(dir.join("f"), "x").unwrap();
+        let p = dir.join("f").join("state.json");
+        assert!(load_json::<_, serde_json::Value>(&p).is_err());
+        assert!(load_jsonl::<_, serde_json::Value>(&p).is_err());
+    }
+
+    #[test]
+    fn long_file_name_can_be_written() {
+        let dir = test_dir("long");
+        let path = dir.join("n".repeat(253));
+        atomic_write_json(&path, &json!({})).unwrap();
+        assert!(path.exists());
     }
 }
