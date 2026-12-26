@@ -58,8 +58,8 @@ fn main() {
     std::fs::write(dir.join("partial.jsonl.tmp"), r#"{"seq": 99}"#).unwrap();
     let files = state.list_files().unwrap();
     assert!(!files.iter().any(|f| f.contains(".tmp")));
-    assert!(files.contains(&"wilson.json".to_string()));
-    assert!(files.contains(&"witness.jsonl".to_string()));
+    assert!(files.iter().any(|file| file == "wilson.json"));
+    assert!(files.iter().any(|file| file == "witness.jsonl"));
     println!("✓ crash recovery: .tmp files excluded from listing");
 
     // 4. Schema versioning
